@@ -15,9 +15,13 @@ class FakeRedisAdapter implements Adapter
     public $connected = false;
     public $closed = false;
     public $connectConfig = null;
+    public $connects = 0;
+    public $dropped = false;
 
     public function connect(array $config = [])
     {
+        $this->connects++;
+        $this->dropped = false;
         $this->connected = true;
         $this->connectConfig = $config;
     }
@@ -99,6 +103,10 @@ class FakeRedisAdapter implements Adapter
 
     public function ping(?string $message = null)
     {
+        if ($this->dropped) {
+            throw new RuntimeException('Connection lost');
+        }
+
         return $message ?? true;
     }
 
@@ -254,4 +262,44 @@ test('the default adapter prefers predis when installed', function () {
     expect($connection)->toBeInstanceOf(
         class_exists('Predis\Client') ? \Leaf\Redis\Predis::class : \Leaf\Redis\Native::class
     );
+});
+
+/** Pretend the connection was last used this many seconds ago */
+function idleFor(Redis $redis, int $seconds): void
+{
+    (new ReflectionProperty(Redis::class, 'lastUsed'))->setValue($redis, time() - $seconds);
+}
+
+test('a connection the server dropped while idle is opened again', function () {
+    [$redis, $adapter] = fakeRedis();
+
+    $redis->set('name', 'leaf');
+
+    $adapter->dropped = true;
+    idleFor($redis, 60);
+
+    expect($redis->get('name'))->toBe('leaf');
+    expect($adapter->connects)->toBe(2);
+});
+
+test('a healthy connection is kept after an idle spell', function () {
+    [$redis, $adapter] = fakeRedis();
+
+    $redis->set('name', 'leaf');
+    idleFor($redis, 60);
+
+    expect($redis->get('name'))->toBe('leaf');
+    expect($adapter->connects)->toBe(1);
+});
+
+test('a connection in steady use is never checked', function () {
+    [$redis, $adapter] = fakeRedis();
+
+    $redis->set('name', 'leaf');
+
+    // a drop here would surface as the real error, with no extra ping per call
+    $adapter->dropped = true;
+
+    expect($redis->get('name'))->toBe('leaf');
+    expect($adapter->connects)->toBe(1);
 });

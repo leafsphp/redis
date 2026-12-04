@@ -38,6 +38,18 @@ class Redis
         'connection.readTimeout' => 0.0,
     ];
 
+    /**
+     * Seconds a connection may sit unused before it is checked on its next use
+     * @var int
+     */
+    protected $idleCheck = 10;
+
+    /**
+     * When the connection was last used
+     * @var int
+     */
+    protected $lastUsed = 0;
+
     public function __construct(?Adapter $adapter = null)
     {
         $this->redis = $adapter ?? (class_exists('Predis\Client') ? new Redis\Predis() : new Redis\Native());
@@ -329,9 +341,33 @@ class Redis
     {
         if (!$this->redis->connection()) {
             $this->redis->connect($this->config);
+        } elseif (time() - $this->lastUsed >= $this->idleCheck) {
+            $this->reconnectIfDropped();
         }
 
+        $this->lastUsed = time();
+
         return $this->redis;
+    }
+
+    /**
+     * A worker or a queue runner holds its connection for hours, and a redis server
+     * set up with a `timeout` closes connections that sit idle. After a quiet spell,
+     * check the connection is still there and open a new one if it is gone.
+     */
+    protected function reconnectIfDropped(): void
+    {
+        try {
+            $this->redis->ping();
+        } catch (\Throwable $th) {
+            try {
+                $this->redis->close();
+            } catch (\Throwable $th) {
+                // already gone
+            }
+
+            $this->redis->connect($this->config);
+        }
     }
 
     /**
